@@ -1,0 +1,697 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>锁管理器 · 表/页/行多层锁与并发事务可视化</title>
+<style>
+:root{
+  --bg:#0b1020; --bg2:#11182e; --panel:#141c36; --panel2:#1a2447;
+  --line:#263157; --txt:#e6ebff; --muted:#8b97c4; --dim:#5d6a99;
+  --blue:#3b82f6; --red:#ef4444; --purple:#a855f7; --amber:#f59e0b;
+  --orange:#f97316; --pink:#ec4899; --slate:#94a3b8; --green:#22c55e;
+  --cyan:#22d3ee;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0; background:radial-gradient(1200px 700px at 70% -10%, #18234a 0%, var(--bg) 55%);
+  color:var(--txt); font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  overflow:hidden;
+}
+button{font:inherit;cursor:pointer}
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-thumb{background:#2c3a6b;border-radius:4px}
+::-webkit-scrollbar-track{background:transparent}
+
+header.top{
+  display:flex; align-items:center; gap:14px; padding:10px 16px;
+  border-bottom:1px solid var(--line); background:rgba(11,16,32,.85); backdrop-filter:blur(6px);
+}
+.logo{font-size:17px;font-weight:700;letter-spacing:.5px;white-space:nowrap}
+.logo .accent{color:var(--cyan)}
+.logo small{display:block;font-size:11px;color:var(--muted);font-weight:400;letter-spacing:0}
+.ctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ctl label{color:var(--muted);font-size:12px}
+select,input[type=number]{
+  background:var(--panel2); color:var(--txt); border:1px solid var(--line); border-radius:7px;
+  padding:6px 8px; outline:none;
+}
+input[type=number]{width:74px}
+select{max-width:230px}
+.btn{
+  border:1px solid var(--line); background:var(--panel2); color:var(--txt);
+  padding:7px 14px; border-radius:8px; font-weight:600; transition:.15s;
+}
+.btn:hover{border-color:#3d4d8a; background:#22305f}
+.btn.primary{background:linear-gradient(180deg,#1d4ed8,#1e40af); border-color:#3b5bdb}
+.btn.primary:hover{filter:brightness(1.15)}
+.btn.danger{background:linear-gradient(180deg,#b91c1c,#991b1b); border-color:#dc2626}
+.btn.ghost{background:transparent}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:700;border:1px solid var(--line)}
+.pill .dot{width:8px;height:8px;border-radius:50%;background:var(--dim)}
+.pill.run{color:#86efac;border-color:#14532d;background:rgba(34,197,94,.12)}
+.pill.run .dot{background:var(--green);box-shadow:0 0 8px var(--green);animation:pulse 1s infinite}
+.pill.idle{color:var(--muted)}
+.pill.idle .dot{background:var(--dim)}
+@keyframes pulse{50%{opacity:.35}}
+.spacer{flex:1}
+
+.stats{display:flex;gap:10px;padding:10px 16px 4px;flex-wrap:wrap}
+.card{
+  background:linear-gradient(180deg,var(--panel),var(--bg2)); border:1px solid var(--line);
+  border-radius:10px; padding:8px 14px; min-width:104px; flex:0 0 auto;
+}
+.card .k{font-size:11px;color:var(--muted)}
+.card .v{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums;margin-top:2px}
+.card .v.red{color:#fca5a5}.card .v.amber{color:#fcd34d}.card .v.green{color:#86efac}.card .v.cyan{color:#67e8f9}
+.memcard{flex:1 1 260px;min-width:240px}
+.membar{height:9px;border-radius:5px;background:#0a0f24;border:1px solid var(--line);margin-top:7px;overflow:hidden}
+.membar i{display:block;height:100%;border-radius:5px;background:linear-gradient(90deg,#22d3ee,#3b82f6,#a855f7);transition:width .25s}
+.memtext{font-size:11px;color:var(--muted);margin-top:4px;font-variant-numeric:tabular-nums}
+
+main.grid{
+  display:grid; grid-template-columns:350px minmax(420px,1fr) 430px; gap:10px;
+  padding:10px 16px 14px; height:calc(100vh - 132px);
+}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.panel h3{margin:0;padding:10px 12px;font-size:13px;font-weight:700;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px;background:rgba(255,255,255,.02)}
+.panel h3 .hint{font-weight:400;font-size:11px;color:var(--muted)}
+.panel .body{flex:1;min-height:0;overflow:auto;padding:8px}
+
+/* hierarchy tree */
+.tnode{user-select:none}
+.trow{display:flex;align-items:center;gap:6px;padding:5px 7px;border-radius:7px;cursor:pointer;border:1px solid transparent}
+.trow:hover{background:var(--panel2)}
+.trow.sel{background:#1d2a55;border-color:#3d4d8a}
+.trow .caret{width:12px;color:var(--muted);font-size:10px;transition:transform .15s}
+.trow.open .caret{transform:rotate(90deg)}
+.trow .lbl{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.badge{font-size:10.5px;padding:1px 7px;border-radius:999px;font-weight:700;font-variant-numeric:tabular-nums;border:1px solid transparent}
+.badge.g{background:rgba(59,130,246,.18);color:#93c5fd;border-color:rgba(59,130,246,.4)}
+.badge.w{background:rgba(245,158,11,.16);color:#fcd34d;border-color:rgba(245,158,11,.4)}
+.badge.x{background:rgba(239,68,68,.16);color:#fca5a5;border-color:rgba(239,68,68,.4)}
+.children{margin-left:14px;border-left:1px dashed var(--line);padding-left:4px}
+.page-row .lbl{color:#c7d2fe}
+.gridwrap{padding:6px 10px 10px}
+.gridtitle{font-size:12px;color:var(--muted);margin:8px 2px 6px;display:flex;justify-content:space-between}
+.rowgrid{display:grid;grid-template-columns:repeat(10,1fr);gap:3px}
+.cell{
+  position:relative;aspect-ratio:1.35;border-radius:4px;border:1px solid #232f57;background:#101736;
+  display:flex;align-items:center;justify-content:center;font-size:9.5px;color:var(--dim);cursor:pointer;
+  font-variant-numeric:tabular-nums;
+}
+.cell:hover{border-color:#5b6fbd;transform:scale(1.08);z-index:2}
+.cell.sel{outline:2px solid var(--cyan);outline-offset:1px}
+.cell .wc{position:absolute;top:-5px;right:-4px;background:var(--amber);color:#1a1206;font-size:9px;font-weight:800;border-radius:999px;min-width:14px;height:14px;display:flex;align-items:center;justify-content:center;padding:0 3px;border:1px solid #fde68a}
+.detail{border-top:1px solid var(--line);max-height:38%;overflow:auto;padding:8px 12px}
+.detail h4{margin:6px 0 6px;font-size:12px;color:var(--cyan)}
+.chip{display:inline-flex;align-items:center;gap:5px;border-radius:7px;padding:2px 8px;margin:2px 4px 2px 0;font-size:11.5px;border:1px solid var(--line);background:var(--panel2)}
+.mode-tag{font-weight:800;font-size:10.5px;padding:0 5px;border-radius:4px;color:#0b1020}
+.m-S{background:var(--blue);color:#fff}.m-X{background:var(--red);color:#fff}.m-U{background:var(--purple);color:#fff}
+.m-IS{background:var(--slate);color:#0b1020}.m-IX{background:var(--orange);color:#1a0f00}
+.m-SIX{background:var(--pink);color:#fff}
+.m-None{background:var(--dim);color:#fff}
+.muted{color:var(--muted)}
+.empty{color:var(--dim);text-align:center;padding:24px 10px;font-size:12px}
+
+/* graph */
+.graphwrap{flex:1;position:relative;min-height:0}
+svg.graph{width:100%;height:100%;display:block}
+.legend{position:absolute;left:10px;bottom:10px;background:rgba(10,15,36,.82);border:1px solid var(--line);border-radius:9px;padding:8px 10px;font-size:11px;color:var(--muted);max-width:230px}
+.legend .row{display:flex;align-items:center;gap:6px;margin:2px 0}
+.legend i{width:18px;height:3px;border-radius:2px;display:inline-block}
+.gnode circle{cursor:pointer;stroke:#0b1020;stroke-width:2}
+.gnode text{fill:#e6ebff;font-size:11px;font-weight:700;text-anchor:middle;pointer-events:none}
+.gnode.sel circle{stroke:var(--cyan);stroke-width:3}
+.gnode.cycle circle{stroke:#fecaca;stroke-width:3;filter:drop-shadow(0 0 6px rgba(239,68,68,.8))}
+.edge{fill:none;stroke:#55639c;stroke-width:1.6;opacity:.8}
+.edge.queue{stroke-dasharray:5 4;stroke:#7c6fb8}
+.edge.cycle{stroke:var(--red);stroke-width:2.6;opacity:1}
+.edge-label{font-size:9px;fill:#9fb0e8;pointer-events:none}
+
+/* right tabs */
+.tabs{display:flex;gap:4px;padding:8px 8px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.tabbtn{background:transparent;border:1px solid transparent;border-bottom:none;color:var(--muted);padding:7px 10px;border-radius:8px 8px 0 0;font-weight:600;font-size:12.5px}
+.tabbtn.active{background:var(--panel2);color:var(--txt);border-color:var(--line)}
+.tabbtn .n{background:#2c3a6b;color:#c7d2fe;border-radius:999px;font-size:10px;padding:0 6px;margin-left:4px}
+.tabbtn.active .n{background:var(--cyan);color:#06222a}
+.tabpane{display:none;flex:1;min-height:0;overflow:auto;padding:8px}
+.tabpane.active{display:block}
+.logline{display:flex;gap:8px;padding:4px 6px;border-radius:6px;font-size:12px;align-items:flex-start}
+.logline:hover{background:var(--panel2)}
+.logline .t{color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap;font-size:11px;padding-top:1px}
+.logline .lv{font-size:10px;font-weight:800;border-radius:4px;padding:1px 5px;height:fit-content;margin-top:1px;white-space:nowrap}
+.lv-info{background:#1e3a8a;color:#bfdbfe}.lv-warn{background:#78350f;color:#fde68a}
+.lv-deadlock{background:#7f1d1d;color:#fecaca}.lv-escalation{background:#581c87;color:#e9d5ff}
+.lv-timeout{background:#713f12;color:#fef08a}.lv-error{background:#991b1b;color:#fee2e2}
+.logline .tx{color:var(--cyan);font-weight:700;white-space:nowrap}
+.logline .msg{color:#d5ddff;word-break:break-word}
+.rec{border:1px solid var(--line);border-radius:10px;padding:9px 11px;margin-bottom:8px;background:var(--bg2)}
+.rec .rh{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px}
+.rec .rid{font-weight:800;font-size:12px}
+.rec .rt{color:var(--dim);font-size:11px;margin-left:auto;font-variant-numeric:tabular-nums}
+.Out{font-size:10.5px;font-weight:800;padding:2px 8px;border-radius:999px}
+.Out.granted{background:rgba(34,197,94,.18);color:#86efac;border:1px solid rgba(34,197,94,.4)}
+.Out.abandoned-timeout{background:rgba(245,158,11,.16);color:#fcd34d;border:1px solid rgba(245,158,11,.4)}
+.Out.victim{background:rgba(239,68,68,.18);color:#fca5a5;border:1px solid rgba(239,68,68,.4)}
+.path{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin:4px 0}
+.tchip{background:#1d2a55;border:1px solid #3d4d8a;border-radius:6px;padding:1px 7px;font-weight:700;font-size:11.5px}
+.tchip.v{background:#7f1d1d;border-color:#dc2626;color:#fecaca}
+.arrow{color:var(--red);font-weight:800}
+.kv{font-size:11.5px;color:var(--muted);display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin-top:4px}
+.kv b{color:var(--txt);font-weight:600}
+table.txntab{width:100%;border-collapse:collapse;font-size:12px}
+table.txntab th{position:sticky;top:0;background:var(--panel);color:var(--muted);text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);font-size:11px;z-index:1}
+table.txntab td{padding:5px 8px;border-bottom:1px solid rgba(38,49,87,.5);cursor:pointer;white-space:nowrap}
+table.txntab tr:hover td{background:var(--panel2)}
+table.txntab tr.sel td{background:#1d2a55}
+.st-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+.st-active{background:var(--cyan);box-shadow:0 0 6px var(--cyan)}
+.st-committed{background:var(--green)}
+.st-aborted{background:var(--red)}
+
+/* modal */
+.modal-bg{position:fixed;inset:0;background:rgba(4,7,18,.72);display:none;align-items:center;justify-content:center;z-index:50;padding:30px}
+.modal-bg.show{display:flex}
+.modal{background:var(--panel);border:1px solid #3d4d8a;border-radius:14px;max-width:880px;width:100%;max-height:88vh;overflow:auto;padding:22px 26px}
+.modal h2{margin:0 0 4px;font-size:18px}
+.modal h3{font-size:14px;margin:18px 0 8px;color:var(--cyan)}
+.modal p,.modal li{color:#c7d2fe;font-size:13px}
+.matrix{border-collapse:collapse;font-size:12px;margin:6px 0}
+.matrix th,.matrix td{border:1px solid var(--line);padding:6px 9px;text-align:center}
+.matrix th{background:var(--panel2);color:var(--muted)}
+.matrix td.y{background:rgba(34,197,94,.14);color:#86efac;font-weight:800}
+.matrix td.n{background:rgba(239,68,68,.14);color:#fca5a5;font-weight:800}
+.matrix .mh{font-weight:800}
+.toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#7f1d1d;color:#fee2e2;padding:9px 18px;border-radius:9px;border:1px solid #dc2626;z-index:60;display:none;font-size:13px}
+.toast.show{display:block}
+@media (max-width:1280px){main.grid{grid-template-columns:320px minmax(360px,1fr) 380px}}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="logo">🔒 多层锁管理器 <span class="accent">LockMgr</span>
+    <small>表 · 页 · 行 三级对象 / 并发事务 / 升级 · 死锁 · 内存预算</small>
+  </div>
+  <div class="ctl">
+    <label>场景
+      <select id="profile">
+        <option value="stress">固定种子随机压测</option>
+        <option value="deadlock-demo">经典死锁演示(4对)</option>
+        <option value="timeout-demo">等锁超时保锁演示</option>
+        <option value="escalation-demo">升级成功+冲突放弃</option>
+        <option value="pressure">锁表内存压力升级</option>
+      </select>
+    </label>
+    <label>种子<input id="seed" type="number" value="20261203"></label>
+    <label>事务数<input id="txns" type="number" value="60" min="1" max="300"></label>
+    <label>升级阈值<input id="threshold" type="number" value="12" min="2" max="500"></label>
+    <button class="btn primary" id="btnRun">▶ 开始</button>
+    <button class="btn danger" id="btnStop">⏹ 停止</button>
+    <button class="btn ghost" id="btnReset">↺ 重置</button>
+    <button class="btn ghost" id="btnMatrix">兼容规则</button>
+  </div>
+  <div class="spacer"></div>
+  <span class="pill idle" id="runPill"><span class="dot"></span><span id="runPillTxt">未运行</span></span>
+</header>
+
+<section class="stats" id="stats"></section>
+
+<main class="grid">
+  <!-- LEFT: hierarchy -->
+  <section class="panel">
+    <h3>对象层级 · 锁持有与等待 <span class="hint">点击表/页/行查看详情</span></h3>
+    <div class="body" id="treeBody" style="flex:1;overflow:auto"></div>
+    <div class="gridwrap" id="gridWrap" style="border-top:1px solid var(--line)">
+      <div class="gridtitle"><span id="gridTitle">行网格</span><span id="gridLegend" class="muted"></span></div>
+      <div class="rowgrid" id="rowGrid"></div>
+    </div>
+    <div class="detail" id="detail"></div>
+  </section>
+
+  <!-- CENTER: wait-for graph -->
+  <section class="panel">
+    <h3>等待关系图 (Wait-For Graph) <span class="hint">实线=锁冲突, 虚线=FIFO排队; 红色=死锁环</span></h3>
+    <div class="graphwrap">
+      <svg class="graph" id="graph" viewBox="0 0 880 560" preserveAspectRatio="xMidYMid meet">
+        <defs>
+          <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#8b97c4"></path>
+          </marker>
+          <marker id="arrowRed" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#ef4444"></path>
+          </marker>
+        </defs>
+        <g id="gEdges"></g>
+        <g id="gNodes"></g>
+      </svg>
+      <div class="legend">
+        <div class="row"><i style="background:var(--blue)"></i>S 读锁（可共存）</div>
+        <div class="row"><i style="background:var(--red)"></i>X 写锁（互斥）</div>
+        <div class="row"><i style="background:var(--purple)"></i>U 更新锁（读阶段防互锁）</div>
+        <div class="row"><i style="background:var(--orange)"></i>IX 意向写 / <i style="background:var(--slate);width:10px"></i>IS 意向读</div>
+        <div class="row"><i style="background:#7c6fb8;height:0;border-top:2px dashed #7c6fb8"></i>排队先后依赖（不可插队）</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- RIGHT: records -->
+  <section class="panel">
+    <div class="tabs">
+      <button class="tabbtn active" data-tab="log">实时日志<span class="n" id="nLog">0</span></button>
+      <button class="tabbtn" data-tab="deadlocks">死锁处理<span class="n" id="nDL">0</span></button>
+      <button class="tabbtn" data-tab="escs">锁升级<span class="n" id="nEsc">0</span></button>
+      <button class="tabbtn" data-tab="tos">超时<span class="n" id="nTO">0</span></button>
+      <button class="tabbtn" data-tab="txns">事务<span class="n" id="nTxn">0</span></button>
+    </div>
+    <div class="tabpane active" id="tab-log"></div>
+    <div class="tabpane" id="tab-deadlocks"></div>
+    <div class="tabpane" id="tab-escs"></div>
+    <div class="tabpane" id="tab-tos"></div>
+    <div class="tabpane" id="tab-txns"></div>
+  </section>
+</main>
+
+<!-- compatibility matrix modal -->
+<div class="modal-bg" id="matrixModal">
+  <div class="modal">
+    <h2>锁模式兼容规则与调度策略（完整规则）</h2>
+    <p>所有锁请求（行/页/表任意一层）共用同一张兼容矩阵。矩阵对称：两个锁能否共存只取决于模式对。</p>
+    <div id="matrixTable"></div>
+    <h3>规则要点</h3>
+    <ul>
+      <li><b>层级意向锁</b>：加行锁时自动在页、表上取 IS（读）或 IX（写/U）。因此整张表的 X/S 请求只需检查<b>表级每个事务一条</b>的意向/持有记录，O(事务数) 即可判定与所有行锁、页锁的冲突，绝不逐行扫描。</li>
+      <li><b>升级</b>：同一事务在同一资源上 S→X、U→X 时，按新有效模式与<b>其他事务</b>的持有锁重新做兼容判定；自身旧锁不计冲突。冲突则进入等待队列。</li>
+      <li><b>U 锁错开</b>：脚本中“先读一行、随后要改”的事务在读阶段取 U（更新锁）。U 与 S 共存，但 U 与 U、U 与 X 互斥——同一行只可能有一个预备改的事务，从根上消除“两个 S 都想升级 X”的互锁。</li>
+      <li><b>队列调度</b>：每个资源一条 FIFO 队列；调度时从头扫描，放行与当前授予集兼容的最长前缀（兼容请求批量放行），遇到第一个不能放行的请求即停——后来的读锁不能越过队首的写锁，写锁不会被读锁插队饿死。</li>
+      <li><b>死锁</b>：后台检测器基于锁冲突等待图（Tarjan 强连通分量，O(V+E)，每个环取一条代表环）选择持锁最少的事务作为受害者，回滚其写入（before-image）并释放全部锁，记录完整环与处理结果；图中虚线为 FIFO 排队先后依赖，纯排队等待由请求超时兜底。</li>
+      <li><b>超时</b>：请求可设等待超时；超时仅撤销该次排队请求并记录，事务已持有的锁全部保留，脚本继续执行后续步骤。</li>
+      <li><b>升级阈值</b>：同一表上的行锁数超过阈值时，自动申请表锁（含 X/U 行→表 X；仅 S 行→表 S），成功后释放全部行锁；申请冲突时按升级超时等待，超时则放弃升级、继续用行锁。</li>
+      <li><b>内存上限</b>：锁表按条目估算内存并设硬上限；达到高水位时优先升级占用锁条目最多的事务（TopHolders），升级释放大量行条目；硬上限处新请求返回 lock-table-full 并触发一次优先升级后重试。</li>
+      <li><b>可串行性</b>：所有锁持有到提交（升级以同强表锁替代并持有到提交），死锁受害者回滚；自测以固定种子生成大量并发序列，用提交顺序重放并逐行比对，校验任意时刻无冲突锁共存。</li>
+    </ul>
+    <p style="text-align:right"><button class="btn primary" id="btnCloseMatrix">知道了</button></p>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+'use strict';
+const MODE_COLORS = {IS:'#94a3b8', IX:'#f97316', S:'#3b82f6', U:'#a855f7', SIX:'#ec4899', X:'#ef4444'};
+const MATRIX = [
+  ['IS',  [1,1,1,1,1,0]],
+  ['IX',  [1,1,0,0,0,0]],
+  ['S',   [1,0,1,1,0,0]],
+  ['U',   [1,0,1,0,0,0]],
+  ['SIX', [1,0,0,0,0,0]],
+  ['X',   [0,0,0,0,0,0]],
+];
+let STATE = null;
+let selResourceKey = null;
+let selTxn = null;
+let expanded = new Set(['t:bags']);
+let selectedPageKey = 'p:bags:p0';
+const graphPos = new Map();
+let cycleNodes = new Set(), cycleEdgeKeys = new Set();
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function fmtTime(t){ if(!t) return ''; const d=new Date(t); const p=n=>String(n).padStart(2,'0');
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3,'0')}`; }
+function humanBytes(n){ if(n==null) return '-'; if(n>=1048576) return (n/1048576).toFixed(2)+' MB'; if(n>=1024) return (n/1024).toFixed(1)+' KB'; return n+' B'; }
+function toast(msg){ const t=$('#toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove('show'),2600); }
+
+// ---------- polling ----------
+async function poll(){
+  try{
+    const r = await fetch('/api/state');
+    STATE = await r.json();
+    render();
+  }catch(e){ /* server maybe starting */ }
+}
+setInterval(poll, 250); poll();
+
+async function postJSON(url, body){
+  try{
+    const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: body?JSON.stringify(body):'{}'});
+    return await r.json();
+  }catch(e){ toast('请求失败: '+e.message); return null; }
+}
+
+$('#btnRun').onclick = async () => {
+  const body = {profile:$('#profile').value, seed:Number($('#seed').value)||20261203,
+    txns:Number($('#txns').value)||60, threshold:Number($('#threshold').value)||12};
+  const r = await postJSON('/api/run', body);
+  if(r && r.ok){ toast('已启动场景: '+r.profile+' ('+r.scripts+' 个事务脚本/波)'); poll(); }
+};
+$('#btnStop').onclick = async () => { await postJSON('/api/stop'); poll(); };
+$('#btnReset').onclick = async () => { await postJSON('/api/reset'); selResourceKey=null; selTxn=null; poll(); };
+$('#btnMatrix').onclick = () => $('#matrixModal').classList.add('show');
+$('#btnCloseMatrix').onclick = () => $('#matrixModal').classList.remove('show');
+$('#matrixModal').onclick = e => { if(e.target.id==='matrixModal') e.currentTarget.classList.remove('show'); };
+document.querySelectorAll('.tabbtn').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.tabbtn').forEach(x=>x.classList.remove('active'));
+  document.querySelectorAll('.tabpane').forEach(x=>x.classList.remove('active'));
+  b.classList.add('active'); $('#tab-'+b.dataset.tab).classList.add('active');
+});
+
+// ---------- matrix modal ----------
+(function buildMatrix(){
+  const cols = ['IS','IX','S','U','SIX','X'];
+  let html = '<table class="matrix"><tr><th>持有＼请求</th>'+cols.map(c=>`<th>${c}</th>`).join('')+'</tr>';
+  for(const [row, vals] of MATRIX){
+    html += `<tr><th class="mh">${row}</th>` + vals.map((v,i)=>`<td class="${v?'y':'n'}">${v?'✓':'✕'}</td>`).join('') + '</tr>';
+  }
+  html += '</table>';
+  $('#matrixTable').innerHTML = html;
+})();
+
+// ---------- render: stats ----------
+function renderStats(){
+  if(!STATE || !STATE.stats) return;
+  const s = STATE.stats;
+  const pct = STATE.memMax>0 ? Math.min(100, STATE.memUsed/STATE.memMax*100) : 0;
+  $('#stats').innerHTML = `
+    <div class="card"><div class="k">运行状态</div><div class="v" style="font-size:15px;margin-top:6px">${STATE.running?'<span style="color:#86efac">● 连续波次运行中</span>':'<span class="muted">○ 已停止/空闲</span>'}</div></div>
+    <div class="card"><div class="k">已启动事务</div><div class="v cyan">${s.started}</div></div>
+    <div class="card"><div class="k">提交</div><div class="v green">${s.committed}</div></div>
+    <div class="card"><div class="k">死锁中止</div><div class="v red">${s.deadlocks}<span style="font-size:12px;color:var(--muted)"> / 中止${s.aborted}</span></div></div>
+    <div class="card"><div class="k">等锁超时</div><div class="v amber">${s.timeouts}</div></div>
+    <div class="card"><div class="k">升级 成功/放弃</div><div class="v"><span class="green">${s.escalations}</span> <span style="color:var(--muted);font-size:14px">/</span> <span class="amber">${s.escalationAbandon}</span></div></div>
+    <div class="card"><div class="k">最长等待</div><div class="v">${s.maxWaitMs}<span style="font-size:12px;color:var(--muted)"> ms</span></div></div>
+    <div class="card memcard"><div class="k">锁表内存预算 ${STATE.memMax>0?'上限 '+humanBytes(STATE.memMax):'无硬上限'}</div>
+      <div class="membar"><i style="width:${STATE.memMax>0?pct:Math.min(100,(STATE.snapshot?.lockTotal||0)/20)}%"></i></div>
+      <div class="memtext">已用约 ${humanBytes(STATE.memUsed)} · 授予锁 ${STATE.snapshot?.lockTotal||0} 条 · 等待请求 ${STATE.snapshot?.waitTotal||0} 条 · ${STATE.memMax>0?('使用率 '+pct.toFixed(1)+'%'):'按条目估算'}</div>
+    </div>`;
+  const pill = $('#runPill'), txt = $('#runPillTxt');
+  if(STATE.running){ pill.className='pill run'; txt.textContent='运行中 · '+STATE.config?.profile; }
+  else { pill.className='pill idle'; txt.textContent='空闲'; }
+  $('#nLog').textContent = STATE.log?.length||0;
+  $('#nDL').textContent = STATE.deadlocks?.length||0;
+  $('#nEsc').textContent = STATE.escalations?.length||0;
+  $('#nTO').textContent = STATE.timeouts?.length||0;
+  $('#nTxn').textContent = STATE.txns?.length||0;
+}
+
+// ---------- render: hierarchy tree + row grid + detail ----------
+function resMap(){ const m=new Map(); for(const r of STATE.snapshot.resources) m.set(r.key,r); return m; }
+function descKey(key){
+  const parts = key.split(':');
+  if(key.startsWith('t:')) return {level:'表', name:parts[1]};
+  if(key.startsWith('p:')) return {level:'页', name:`${parts[1]} / ${parts[2]}`};
+  return {level:'行', name:`${parts[1]} / ${parts[2]} / row ${parts[3]}`};
+}
+
+function renderTree(){
+  const body = $('#treeBody');
+  if(!STATE?.snapshot){ body.innerHTML='<div class="empty">等待服务器状态…</div>'; return; }
+  const all = STATE.snapshot.resources;
+  const tables = all.filter(r=>r.levelId===0);
+  const byTable = new Map();
+  for(const r of all){ if(r.levelId>0){ const arr=byTable.get(r.table)||[]; arr.push(r); byTable.set(r.table,arr);} }
+  let html = '';
+  for(const t of tables){
+    const tkey = t.key;
+    const open = expanded.has(tkey);
+    // aggregate activity across descendants
+    let g=0,w=0;
+    for(const r of all){ if(r.table===t.table){ g+=r.grants.length; w+=r.waiters.length; } }
+    html += `<div class="tnode">
+      <div class="trow ${selResourceKey===tkey?'sel':''} ${open?'open':''}" data-key="${esc(tkey)}" data-act="table">
+        <span class="caret">▶</span><span style="font-size:14px">🗄️</span>
+        <span class="lbl">${esc(t.table)}</span>
+        ${g?`<span class="badge g">${g}锁</span>`:''}${w?`<span class="badge w">${w}等</span>`:''}
+      </div>`;
+    if(open){
+      const pages = all.filter(r=>r.levelId===1 && r.table===t.table).sort((a,b)=>a.page.localeCompare(b.page,undefined,{numeric:true}));
+      html += '<div class="children">';
+      for(const p of pages){
+        const pg = p.grants.length, pw = p.waiters.length;
+        html += `<div class="trow page-row ${selectedPageKey===p.key?'sel':''}" data-key="${esc(p.key)}" data-act="page">
+          <span class="caret" style="visibility:hidden">▶</span><span>📄</span>
+          <span class="lbl">${esc(p.page)} <span class="muted">(${(p.row?'':'')}${pageRows(t.table,p.page).length}行)</span></span>
+          ${pg?`<span class="badge g">${pg}</span>`:''}${pw?`<span class="badge w">${pw}</span>`:''}
+        </div>`;
+      }
+      html += '</div>';
+    }
+    html += '</div>';
+  }
+  body.innerHTML = html;
+  body.querySelectorAll('.trow').forEach(row=>{
+    row.onclick = () => {
+      const key = row.dataset.key, act = row.dataset.act;
+      if(act==='table'){ if(expanded.has(key)) expanded.delete(key); else expanded.add(key); selResourceKey=key; }
+      else { selectedPageKey = key; selResourceKey = key; }
+      renderTree(); renderGrid(); renderDetail();
+    };
+  });
+  // ensure a selected page exists
+  if(!selectedPageKey || !resMap().has(selectedPageKey)){
+    const firstPage = all.find(r=>r.levelId===1);
+    if(firstPage) selectedPageKey = firstPage.key;
+  }
+  renderGrid();
+  renderDetail();
+}
+
+function pageRows(table, page){
+  return STATE.snapshot.resources.filter(r=>r.levelId===2 && r.table===table && r.page===page)
+    .sort((a,b)=>Number(a.row)-Number(b.row));
+}
+
+function strongestGrant(r){
+  // strongest mode code among grants (Mode enum order IS<IX<S<U<SIX<X)
+  let best=null;
+  for(const g of r.grants){ if(!best || g.modeCode>best.modeCode) best=g; }
+  return best;
+}
+
+function renderGrid(){
+  const wrap = $('#rowGrid'), title = $('#gridTitle'), legend = $('#gridLegend');
+  const pm = resMap().get(selectedPageKey);
+  if(!pm){ wrap.innerHTML=''; title.textContent='行网格'; return; }
+  const rows = pageRows(pm.table, pm.page);
+  title.textContent = `行网格 · ${pm.table} / ${pm.page}（${rows.length} 行，颜色=最强持有锁）`;
+  legend.innerHTML = `<span class="mode-tag m-X">X</span> <span class="mode-tag m-U">U</span> <span class="mode-tag m-S">S</span> <span class="muted">黄角标=等待数</span>`;
+  let html='';
+  for(const r of rows){
+    const sg = strongestGrant(r);
+    const bg = sg ? MODE_COLORS[sg.mode] : null;
+    const waitN = r.waiters.length;
+    const style = bg ? `background:${bg}2e;border-color:${bg}aa;color:${bg==='#94a3b8'?'#cbd5e1':'#fff'}` : '';
+    const cls = `cell ${selResourceKey===r.key?'sel':''}`;
+    const tip = `${pm.table}[${r.row}]` + (r.grants.length? ' 持有: '+r.grants.map(g=>`T${g.txn}:${g.mode}`).join(', ') : '') + (waitN? ' 等待: '+r.waiters.map(w=>`T${w.txn}:${w.mode}`).join(', '):'');
+    html += `<div class="${cls}" data-key="${esc(r.key)}" title="${esc(tip)}" style="${style}">${r.row}${waitN?`<span class="wc">${waitN}</span>`:''}</div>`;
+  }
+  wrap.innerHTML = html;
+  wrap.querySelectorAll('.cell').forEach(c=>c.onclick=()=>{ selResourceKey=c.dataset.key; selTxn=null; renderTree(); renderGrid(); renderDetail(); });
+}
+
+function grantChips(r){
+  if(!r.grants.length) return '<div class="empty">无持有锁</div>';
+  return r.grants.map(g=>`<span class="chip" onclick="selectTxn(${g.txn})" style="cursor:pointer">
+      <span class="mode-tag m-${g.mode}">${g.mode}</span> T${g.txn}
+      ${g.upgrades?`<span class="muted">升级${g.upgrades}次</span>`:''}
+      <span class="muted">${g.sinceMs>1000? (g.sinceMs/1000).toFixed(1)+'s' : g.sinceMs+'ms'}</span></span>`).join('');
+}
+function waiterChips(r){
+  if(!r.waiters.length) return '<div class="empty">无等待请求</div>';
+  return r.waiters.map(w=>`<span class="chip" onclick="selectTxn(${w.txn})" style="cursor:pointer;border-color:rgba(245,158,11,.5)">
+      <span class="mode-tag m-${w.mode}">${w.mode}</span> T${w.txn}
+      <span class="muted">队列#${w.pos} · ${w.waitMs}ms${w.esc?' · 升级':''}</span></span>`).join('');
+}
+
+window.selectTxn = function(id){ selTxn=id; selResourceKey=null; switchTab('txns'); renderDetail(); renderTabs(); };
+function switchTab(name){ document.querySelector(`.tabbtn[data-tab="${name}"]`).click(); }
+
+function renderDetail(){
+  const d = $('#detail');
+  if(selTxn!=null){
+    const t = (STATE.txns||[]).find(x=>x.id===selTxn);
+    // resources touched by this txn
+    const held=[], waited=[];
+    for(const r of STATE.snapshot.resources){
+      if(r.grants.some(g=>g.txn===selTxn)) held.push(r);
+      if(r.waiters.some(w=>w.txn===selTxn)) waited.push(r);
+    }
+    d.innerHTML = `<h4>事务 T${selTxn} ${t?esc(t.name):''}</h4>
+      <div class="kv">
+        <span>状态</span><b>${t?`<span class="st-dot st-${t.status}"></span>${t.status}`:'?'}</b>
+        <span>进度</span><b>${t?`${t.stepsDone}/${t.stepsTotal} 步`:''}</b>
+        <span>持有锁条目</span><b>${t?t.locksHeld:held.length}</b>
+        ${t&&t.abortWhy?`<span>中止原因</span><b style="color:#fca5a5">${esc(t.abortWhy)}</b>`:''}
+      </div>
+      <h4 style="margin-top:10px">持有锁的对象 (${held.length})</h4>
+      <div>${held.slice(0,40).map(r=>{const g=r.grants.find(x=>x.txn===selTxn);return `<span class="chip" onclick="selectResource('${esc(r.key)}')" style="cursor:pointer"><span class="mode-tag m-${g.mode}">${g.mode}</span>${esc(shortKey(r.key))}</span>`;}).join('')||'<span class="muted">无</span>'}</div>
+      <h4 style="margin-top:8px">正在等待的对象 (${waited.length})</h4>
+      <div>${waited.slice(0,40).map(r=>{const w=r.waiters.find(x=>x.txn===selTxn);return `<span class="chip" onclick="selectResource('${esc(r.key)}')" style="cursor:pointer;border-color:rgba(245,158,11,.5)"><span class="mode-tag m-${w.mode}">${w.mode}</span>${esc(shortKey(r.key))} · ${w.waitMs}ms</span>`;}).join('')||'<span class="muted">无</span>'}</div>`;
+    return;
+  }
+  if(!selResourceKey){ d.innerHTML='<h4>详情</h4><div class="empty">点击左侧表/页/行，或图中事务节点查看锁与等待详情</div>'; return; }
+  const r = resMap().get(selResourceKey);
+  if(!r){ d.innerHTML=''; return; }
+  const info = descKey(r.key);
+  d.innerHTML = `<h4>${info.level}对象 <span class="muted" style="font-weight:400">${esc(r.key)}</span></h4>
+    <div style="margin:4px 0"><b>持有者 (${r.grants.length})</b></div><div>${grantChips(r)}</div>
+    <div style="margin:8px 0 4px"><b>等待队列 FIFO (${r.waiters.length})</b></div><div>${waiterChips(r)}</div>`;
+}
+window.selectResource = function(key){ selResourceKey=key; selTxn=null;
+  const r=resMap().get(key); if(r && r.levelId===1) selectedPageKey=key;
+  if(r && r.levelId===2){ selectedPageKey = `p:${r.table}:${r.page}`; expanded.add('t:'+r.table); }
+  renderTree(); renderDetail(); };
+
+function shortKey(k){ const p=k.split(':'); if(k.startsWith('r:')) return `${p[1]}[${p[3]}]`; if(k.startsWith('p:')) return `${p[1]}/${p[2]}`; return p[1]||k; }
+
+// ---------- render: right tabs ----------
+function renderTabs(){
+  if(!STATE) return;
+  // log
+  const logs = (STATE.log||[]).slice(0,300);
+  $('#tab-log').innerHTML = logs.length ? logs.map(l=>`
+    <div class="logline">
+      <span class="t">${fmtTime(l.time)}</span>
+      <span class="lv lv-${l.level}">${({info:'INFO',warn:'WARN',deadlock:'死锁',escalation:'升级',timeout:'超时',error:'错误'})[l.level]||l.level}</span>
+      ${l.txn?`<span class="tx">T${l.txn}</span>`:''}
+      <span class="msg">${esc(l.msg)}</span>
+    </div>`).join('') : '<div class="empty">暂无日志，点击“开始”运行场景</div>';
+
+  // deadlocks
+  const dls = STATE.deadlocks||[];
+  $('#tab-deadlocks').innerHTML = dls.length ? dls.map(d=>{
+    const c = d.cycles?.[0];
+    const path = c ? c.txns.map((t,i)=>`<span class="tchip ${t===d.victim?'v':''}">T${t}</span>${i<c.txns.length-1?'<span class="arrow">→</span>':''}`).join('') : '';
+    const edges = c ? c.edges.map(e=>`<div class="muted" style="font-size:11px">T${e.from} → T${e.to}：${e.reason==='queue'?'排队先后':'锁冲突'} ${e.reqMode} vs ${e.heldMode} @ ${esc(shortKey(e.key))}</div>`).join('') : '';
+    return `<div class="rec">
+      <div class="rh"><span class="rid">💀 死锁 #${d.id}</span><span class="Out victim">受害者 T${d.victim} · 持${d.victimLocks}锁</span><span class="rt">${fmtTime(d.time)}</span></div>
+      <div class="path">${path}<span class="arrow">↻</span></div>
+      ${edges}
+      <div class="kv"><span>处理</span><b>中止 T${d.victim} 并按 before-image 回滚全部写入，释放其所有锁；环上其余事务继续</b></div>
+    </div>`;
+  }).join('') : '<div class="empty">暂无死锁记录（U 锁错开 + 检测/超时兜底）</div>';
+
+  // escalations
+  const escs = STATE.escalations||[];
+  $('#tab-escs').innerHTML = escs.length ? `<table class="txntab"><thead><tr><th>#</th><th>事务</th><th>原因</th><th>表</th><th>目标</th><th>行锁</th><th>结果</th><th>等待</th></tr></thead><tbody>`+
+    escs.map(e=>`<tr onclick="selectTxn(${e.txn})">
+      <td>${e.id}</td><td><b>T${e.txn}</b></td>
+      <td>${e.reason==='memory-pressure'?'<span class="Out abandoned-timeout" style="background:rgba(168,85,247,.16);color:#d8b4fe;border-color:rgba(168,85,247,.4)">内存压力</span>':'<span class="badge g">阈值</span>'}</td>
+      <td>${esc(shortKey(e.table))}</td><td><span class="mode-tag m-${e.target}">${e.target}</span></td>
+      <td>${e.rowsBefore}${e.outcome==='granted'?` → 释放${e.rowsReleased}`:''}</td>
+      <td><span class="Out ${e.outcome}">${e.outcome==='granted'?'升级成功':'冲突放弃'}</span></td>
+      <td>${e.waitMs}ms</td></tr>`).join('')+'</tbody></table>'
+    : '<div class="empty">暂无升级记录（阈值/内存水位触发后显示）</div>';
+
+  // timeouts
+  const tos = STATE.timeouts||[];
+  $('#tab-tos').innerHTML = tos.length ? `<table class="txntab"><thead><tr><th>#</th><th>事务</th><th>模式</th><th>对象</th><th>等待</th><th>范围</th><th>时间</th></tr></thead><tbody>`+
+    tos.map(t=>`<tr onclick="selectTxn(${t.txn})"><td>${t.id}</td><td><b>T${t.txn}</b></td>
+      <td><span class="mode-tag m-${t.mode}">${t.mode}</span></td><td title="${esc(t.key)}">${esc(shortKey(t.key))}</td>
+      <td>${t.waitMs}ms</td><td class="muted">${t.scope==='escalation'?'升级':'请求'}</td><td class="muted">${fmtTime(t.time)}</td></tr>`).join('')+'</tbody></table>'
+    : '<div class="empty">暂无超时记录</div>';
+
+  // txns
+  const txns = (STATE.txns||[]).slice().sort((a,b)=>b.id-a.id);
+  $('#tab-txns').innerHTML = `<table class="txntab"><thead><tr><th>ID</th><th>脚本</th><th>状态</th><th>进度</th><th>锁</th><th>耗时</th></tr></thead><tbody>`+
+    txns.map(t=>`<tr class="${selTxn===t.id?'sel':''}" onclick="selectTxn(${t.id})">
+      <td><b>T${t.id}</b></td><td style="max-width:170px;overflow:hidden;text-overflow:ellipsis">${esc(t.name)}</td>
+      <td><span class="st-dot st-${t.status}"></span>${t.status}</td>
+      <td>${t.stepsDone}/${t.stepsTotal}</td><td>${t.locksHeld}</td><td class="muted">${t.durationMs}ms</td></tr>`).join('')+'</tbody></table>';
+}
+
+// ---------- wait-for graph (force layout) ----------
+function graphData(){
+  const edges = []; const nodes = new Set();
+  cycleNodes = new Set(); cycleEdgeKeys = new Set();
+  for(const c of (STATE?.cycles||[])){ for(const t of c.txns) cycleNodes.add(t); for(const e of c.edges) cycleEdgeKeys.add(e.from+'>'+e.to); }
+  for(const [from, es] of Object.entries(STATE?.graph||{})){
+    const f = Number(from); nodes.add(f);
+    for(const e of es){ nodes.add(e.to); edges.push(e); }
+  }
+  // dedupe edges
+  const seen = new Set(); const dedup=[];
+  for(const e of edges){ const k=`${e.from}>${e.to}|${e.key}|${e.reason}`; if(!seen.has(k)){seen.add(k);dedup.push(e);} }
+  return {nodes:[...nodes], edges:dedup};
+}
+
+function stepSim(nodes, edges){
+  const W=880,H=560, CX=W/2, CY=H/2;
+  for(const id of nodes){
+    if(!graphPos.has(id)){ const a=(id*2.399)%(Math.PI*2); graphPos.set(id,{x:CX+Math.cos(a)*120,y:CY+Math.sin(a)*90,vx:0,vy:0}); }
+    const p=graphPos.get(id);
+    p.fx=0; p.fy=0;
+  }
+  // repulsion
+  const ns=nodes.map(id=>[id,graphPos.get(id)]);
+  for(let i=0;i<ns.length;i++) for(let j=i+1;j<ns.length;j++){
+    const [a,pa]=ns[i],[b,pb]=ns[j];
+    let dx=pa.x-pb.x, dy=pa.y-pb.y; let d2=dx*dx+dy*dy; if(d2<1) d2=1;
+    const d=Math.sqrt(d2); const force=2600/d2;
+    const fx=force*dx/d, fy=force*dy/d;
+    pa.fx+=fx; pa.fy+=fy; pb.fx-=fx; pb.fy-=fy;
+  }
+  // springs
+  for(const e of edges){
+    const pa=graphPos.get(e.from), pb=graphPos.get(e.to); if(!pa||!pb) continue;
+    let dx=pb.x-pa.x, dy=pb.y-pa.y; const d=Math.sqrt(dx*dx+dy*dy)||1;
+    const target=150, k=0.018; const f=(d-target)*k;
+    const fx=f*dx/d, fy=f*dy/d;
+    pa.fx+=fx; pa.fy+=fy; pb.fx-=fx; pb.fy-=fy;
+  }
+  // center gravity + integrate
+  for(const id of nodes){
+    const p=graphPos.get(id);
+    p.fx+=(CX-p.x)*0.006; p.fy+=(CY-p.y)*0.006;
+    p.vx=(p.vx+p.fx)*0.82; p.vy=(p.vy+p.fy)*0.82;
+    p.x+=p.vx; p.y+=p.vy;
+    p.x=Math.max(46,Math.min(W-46,p.x)); p.y=Math.max(40,Math.min(H-40,p.y));
+  }
+  // drop positions for nodes no longer present
+  for(const id of [...graphPos.keys()]) if(!nodes.includes(id)) graphPos.delete(id);
+}
+
+function renderGraph(){
+  const gE=$('#gEdges'), gN=$('#gNodes');
+  if(!STATE?.graph){ gE.innerHTML=''; gN.innerHTML='<text x="440" y="280" fill="#5d6a99" text-anchor="middle" font-size="14">等待关系图将在有锁等待时出现</text>'; return; }
+  const {nodes, edges} = graphData();
+  if(nodes.length===0){ gE.innerHTML=''; gN.innerHTML='<text x="440" y="280" fill="#5d6a99" text-anchor="middle" font-size="14">当前没有等待中的事务（所有请求均已放行）</text>'; return; }
+  stepSim(nodes, edges);
+  let eh='';
+  for(const e of edges){
+    const pa=graphPos.get(e.from), pb=graphPos.get(e.to); if(!pa||!pb) continue;
+    const cyc = cycleEdgeKeys.has(e.from+'>'+e.to) && cycleNodes.has(e.from) && cycleNodes.has(e.to);
+    const mx=(pa.x+pb.x)/2, my=(pa.y+pb.y)/2;
+    eh += `<line class="edge ${e.reason==='queue'?'queue':''} ${cyc?'cycle':''}" x1="${pa.x.toFixed(1)}" y1="${pa.y.toFixed(1)}" x2="${pb.x.toFixed(1)}" y2="${pb.y.toFixed(1)}"
+      marker-end="url(#${cyc?'arrowRed':'arrow'})"/>`;
+    const lbl = e.reason==='queue' ? '排队' : `${e.reqMode}⊘${e.heldMode}`;
+    eh += `<text class="edge-label" x="${mx.toFixed(1)}" y="${(my-4).toFixed(1)}" text-anchor="middle">${lbl}</text>`;
+  }
+  gE.innerHTML = eh;
+  let nh='';
+  for(const id of nodes){
+    const p=graphPos.get(id); const cyc=cycleNodes.has(id); const sel=selTxn===id;
+    const t = (STATE.txns||[]).find(x=>x.id===id);
+    const fill = cyc ? '#7f1d1d' : (t?.status==='aborted' ? '#3f3f46' : '#1d2a55');
+    nh += `<g class="gnode ${cyc?'cycle':''} ${sel?'sel':''}" transform="translate(${p.x.toFixed(1)},${p.y.toFixed(1)})" data-txn="${id}">
+      <circle r="24" fill="${fill}" stroke="${sel?'#22d3ee':'#8b97c4'}"/>
+      <text y="4">T${id}</text>
+    </g>`;
+  }
+  gN.innerHTML = nh;
+  gN.querySelectorAll('.gnode').forEach(g=>g.onclick=()=>selectTxn(Number(g.dataset.txn)));
+}
+
+function render(){
+  if(!STATE) return;
+  renderStats();
+  renderTree();
+  renderTabs();
+  renderGraph();
+}
+// continuous graph animation (force sim runs even between polls)
+(function raf(){ renderGraph(); requestAnimationFrame(raf); })();
+</script>
+</body>
+</html>
